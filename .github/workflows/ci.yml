@@ -1,0 +1,70 @@
+name: CI
+
+permissions: {}
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Third-party actions are pinned to commits; the comment gives the tag each commit was resolved from.
+jobs:
+  test:
+    name: Types and unit tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm audit --audit-level=high
+
+  live:
+    name: Elysium mainnet (read-only)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:live
+      - run: npm run sync
+        env:
+          MOPSY_DB: ${{ runner.temp }}/mopsy.db
+
+  fork:
+    name: Elysium fork (locks, releases, reorg)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
+      - run: npm ci
+      - name: Start an Anvil fork of Elysium
+        run: |
+          anvil --fork-url https://rpc.elysium.kinetiq.xyz --chain-id 99901 --block-time 1 --silent &
+          for i in $(seq 1 60); do cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null | grep -q 99901 && exit 0; sleep 1; done; exit 1
+      - run: npm run test:fork
+        env:
+          ANVIL_RPC_URL: http://127.0.0.1:8545
