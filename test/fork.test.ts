@@ -19,7 +19,8 @@ const abi = parseAbi([
 ]);
 
 test("locks, releases and a real reorg on a fork", { skip: !url && "ANVIL_RPC_URL not set", timeout: 300_000 }, async () => {
-  const client = createTestClient({ mode: "anvil", transport: http(url), account: creator }).extend(publicActions).extend(walletActions);
+  // A fork fetches mainnet state on first touch: allow slow first calls.
+  const client = createTestClient({ mode: "anvil", transport: http(url, { timeout: 120_000 }), account: creator }).extend(publicActions).extend(walletActions);
   // On Elysium mainnet Anvil's public test accounts carry EIP-7702 delegations: clear them on the fork.
   await client.setCode({ address: creator, bytecode: "0x" });
   await client.setBalance({ address: creator, value: parseEther("10") });
@@ -31,7 +32,7 @@ test("locks, releases and a real reorg on a fork", { skip: !url && "ANVIL_RPC_UR
 
   const start = (await client.getBlockNumber()) + 1n;
   const db = openDb(":memory:");
-  const indexer = new Indexer(db, viemSource(createPublicClient({ transport: http(url) })), { startBlock: start, confirmations: 0n });
+  const indexer = new Indexer(db, viemSource(createPublicClient({ transport: http(url, { timeout: 120_000 }) })), { startBlock: start, confirmations: 0n });
 
   // Same supply and opening tick as the QAD launch on mainnet; the whole creator buy locked for 30 days.
   const params = {
