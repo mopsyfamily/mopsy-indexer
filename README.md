@@ -45,7 +45,7 @@ deployment block takes about a minute on the public RPC.
 | `PORT`, `HOST` | `8787`, `127.0.0.1` | Set `HOST=0.0.0.0` to listen beyond this machine |
 | `CONFIRMATIONS` | `2` | Blocks behind the head to index up to |
 | `POLL_MS` | `4000` | How often to look for new blocks |
-| `TOKEN_LOCKER`, `TOKEN_LOCKER_BLOCK` | unset | The standalone TokenLocker and its deployment block. **Pending deployment:** leave unset until it is live |
+| `TOKEN_LOCKER`, `TOKEN_LOCKER_BLOCK` | unset | The standalone TokenLocker and its deployment block. Mainnet: `0x4189914ddb43e4C8377742aBF400ff7F2818C321` and `23535503` |
 
 ## What it indexes
 
@@ -91,11 +91,12 @@ curl "http://127.0.0.1:8787/launches/0x9e4a395653EA274B83A8b438Cc0aa222B0aC55F7"
 curl "http://127.0.0.1:8787/locks?beneficiary=0x..."
 ```
 
-### Token locks (pending deployment)
+### Token locks
 
-The standalone TokenLocker lets anyone lock or vest any ERC-20, before or after a launch. It is **not deployed yet**:
-there is no mainnet address, and the `token-locks` routes stay empty until `TOKEN_LOCKER` and `TOKEN_LOCKER_BLOCK`
-are set. Set them on an empty database, or one not yet indexed past the deployment block; otherwise the indexer
+The standalone TokenLocker lets anyone lock or vest any ERC-20, before or after a launch. On Elysium it is
+`0x4189914ddb43e4C8377742aBF400ff7F2818C321`, deployed in block `23535503` and source-verified (exported as
+`TOKEN_LOCKER_MAINNET`). Indexing it is opt-in: the `token-locks` routes stay empty until `TOKEN_LOCKER` and
+`TOKEN_LOCKER_BLOCK` are set. Set them on an empty database, or one not yet indexed past the deployment block; otherwise the indexer
 refuses to start, since earlier locks would be missing. Each lock is its own contract (an EIP-1167 clone), found
 from the locker's `LockCreated`; claims and forwards are read from those lock contracts only.
 

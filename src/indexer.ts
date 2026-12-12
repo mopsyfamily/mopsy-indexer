@@ -91,7 +91,7 @@ export type SyncOptions = {
   startBlock?: bigint;
   /** Block hashes kept for reorg detection (default 2,000). */
   keepHashes?: number;
-  /** The standalone TokenLocker and its deployment block (pending deployment: unset until it is live). */
+  /** The standalone TokenLocker and its deployment block (mainnet: TOKEN_LOCKER_MAINNET). Unset: not indexed. */
   tokenLocker?: { address: Address; startBlock: bigint };
   log?: (msg: string) => void;
 };

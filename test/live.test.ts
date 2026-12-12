@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPublicClient, getAddress, http, parseAbi } from "viem";
 import { openDb } from "../src/db.ts";
-import { ADDRESSES } from "../src/events.ts";
+import { ADDRESSES, TOKEN_LOCKER_MAINNET } from "../src/events.ts";
 import { Indexer, viemSource } from "../src/indexer.ts";
 
 const client = createPublicClient({ transport: http(process.env.ELYSIUM_RPC_URL ?? "https://rpc.elysium.kinetiq.xyz", { retryCount: 5 }) });
@@ -48,4 +48,11 @@ test("indexes mainnet up to a fixed block and agrees with the contracts at that 
     assert.equal(t.token, getAddress(t.token));
     assert.equal(t.account, getAddress(t.account));
   }
+});
+
+test("the mainnet TokenLocker has code from its recorded deployment block on", async () => {
+  const { address, startBlock } = TOKEN_LOCKER_MAINNET;
+  assert.notEqual(await client.getCode({ address }), undefined);
+  assert.equal(await client.getCode({ address, blockNumber: startBlock - 1n }), undefined);
+  assert.notEqual(await client.getCode({ address, blockNumber: startBlock }), undefined);
 });

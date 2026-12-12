@@ -25,8 +25,11 @@ export const coreEvents = parseAbi([
   "event Released(uint256 indexed id, address indexed beneficiary, uint256 amount)",
 ]);
 
-/** The standalone TokenLocker: PENDING DEPLOYMENT, no mainnet address yet. Indexed only when one is configured
- *  (TOKEN_LOCKER). LockCreated comes from the locker; Claimed and Forwarded from each lock's own contract. */
+/** The standalone TokenLocker on Elysium, deployed in block 23,535,503 (source-verified). Indexing it is opt-in. */
+export const TOKEN_LOCKER_MAINNET = { address: "0x4189914ddb43e4C8377742aBF400ff7F2818C321", startBlock: 23_535_503n } as const;
+
+/** TokenLocker events, indexed only when a locker is configured (TOKEN_LOCKER). LockCreated comes from the locker;
+ *  Claimed and Forwarded from each lock's own contract. */
 export const lockerEvents = parseAbi([
   "event LockCreated(uint256 indexed id, address indexed token, address indexed beneficiary, address lock, address creator, uint256 amount, uint40 start, uint40 cliff, uint40 end)",
 ]);

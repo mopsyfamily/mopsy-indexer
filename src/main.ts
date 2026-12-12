@@ -3,7 +3,7 @@
 //   node src/main.ts sync       sync once to the safe head and exit
 // Environment: ELYSIUM_RPC_URL (default: the public RPC), MOPSY_DB (default ./mopsy.db), PORT (default 8787),
 // HOST (default 127.0.0.1), CONFIRMATIONS (default 2), POLL_MS (default 4000). TOKEN_LOCKER and TOKEN_LOCKER_BLOCK:
-// the standalone TokenLocker and its deployment block (pending deployment; leave unset until it is live).
+// the standalone TokenLocker and its deployment block (mainnet: 0x4189914ddb43e4C8377742aBF400ff7F2818C321, 23535503).
 import { createPublicClient, getAddress, http, isAddress } from "viem";
 import { serve } from "./api.ts";
 import { openDb } from "./db.ts";

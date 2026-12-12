@@ -147,7 +147,7 @@ test("HTTP routes: launches, a launch by token, trades, locks, validation", asyn
   assert.equal((get("/trades?limit=1000").body as unknown[]).length, 1, "limit is capped, not an error");
 });
 
-test("token locker (pending deployment): locks, claims and forwards from its own locks only, by beneficiary and token", async () => {
+test("token locker: locks, claims and forwards from its own locks only, by beneficiary and token", async () => {
   const LOCKER = "0x4444444444444444444444444444444444444444";
   const LOCK = "0x5555555555555555555555555555555555555555";
   const OTHER = "0x6666666666666666666666666666666666666666";
