@@ -68,3 +68,23 @@ jobs:
       - run: npm run test:fork
         env:
           ANVIL_RPC_URL: http://127.0.0.1:8545
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: No key, env or keystore files in any commit
+        run: |
+          bad=$(git log --all --name-only --format= | sort -u | grep -Ei '(^|/)\.env($|\.)|\.pem$|\.key$|keystore|mnemonic' || true)
+          if [ -n "$bad" ]; then echo "::error::Sensitive file names in history:"; echo "$bad"; exit 1; fi
+      - name: No private keys or assigned secrets in tracked files
+        run: |
+          if git grep -nIE -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e '(PRIVATE_KEY|SECRET|MNEMONIC|API_KEY)[A-Z_]*[[:space:]]*[=:][[:space:]]*["'"'"']?(0x)?[0-9a-fA-F]{64}' ; then
+            echo "::error::A private key or secret value is committed."; exit 1
+          fi
