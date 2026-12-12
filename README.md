@@ -45,6 +45,7 @@ deployment block takes about a minute on the public RPC.
 | `PORT`, `HOST` | `8787`, `127.0.0.1` | Set `HOST=0.0.0.0` to listen beyond this machine |
 | `CONFIRMATIONS` | `2` | Blocks behind the head to index up to |
 | `POLL_MS` | `4000` | How often to look for new blocks |
+| `TOKEN_LOCKER`, `TOKEN_LOCKER_BLOCK` | unset | The standalone TokenLocker and its deployment block. **Pending deployment:** leave unset until it is live |
 
 ## What it indexes
 
@@ -58,6 +59,8 @@ deployment block takes about a minute on the public RPC.
 | `graduation_pending` | BondingCurve `GraduationPending` | Graduations that failed and wait for `graduate(token)` |
 | `locks` | VestingVault `ScheduleCreated` | Token locks: token, beneficiary, amount, unlock time |
 | `releases` | VestingVault `Released` | Each release of unlocked tokens |
+| `locker_locks` | TokenLocker `LockCreated` | Standalone locks and vestings: lock contract, token, beneficiary, creator, amount, start, cliff, end |
+| `locker_events` | Each lock's `Claimed`, `Forwarded` | Claims of unlocked tokens, and other tokens (holder rewards) forwarded to the beneficiary |
 
 Pool swaps are matched to launches by pool id, so swaps in other Uniswap v4 pools are never stored. Amounts are
 decimal strings in wei, because they exceed what a float holds exactly. `price` is a float in WHYPE per token, for
@@ -80,11 +83,21 @@ look up the transaction by `tx`. Curve trades record the trader.
 | `/graduations` | Graduations, newest first |
 | `/locks?beneficiary=&token=` | Locks, with the amount released so far and the number of releases |
 | `/releases?beneficiary=` | Releases, newest first |
+| `/token-locks?beneficiary=&token=&creator=` | Standalone locks, with the amount claimed so far |
+| `/token-locks/{lock}/events` | One lock's claims and forwards, newest first |
 
 ```sh
 curl "http://127.0.0.1:8787/launches/0x9e4a395653EA274B83A8b438Cc0aa222B0aC55F7"
 curl "http://127.0.0.1:8787/locks?beneficiary=0x..."
 ```
+
+### Token locks (pending deployment)
+
+The standalone TokenLocker lets anyone lock or vest any ERC-20, before or after a launch. It is **not deployed yet**:
+there is no mainnet address, and the `token-locks` routes stay empty until `TOKEN_LOCKER` and `TOKEN_LOCKER_BLOCK`
+are set. Set them on an empty database, or one not yet indexed past the deployment block; otherwise the indexer
+refuses to start, since earlier locks would be missing. Each lock is its own contract (an EIP-1167 clone), found
+from the locker's `LockCreated`; claims and forwards are read from those lock contracts only.
 
 The indexer serves what happened on chain. Whether a lock can be released now, current curve reserves and live
 quotes are contract reads: use [mopsy-sdk](https://github.com/mopsyfamily/mopsy-sdk) for those.

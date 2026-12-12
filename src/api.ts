@@ -25,7 +25,7 @@ FROM launches l LEFT JOIN curves c ON c.token = l.token LEFT JOIN graduations g 
 
 /** Routes: GET only, JSON out. Amounts are decimal strings in wei. */
 const routes: [RegExp, Handler][] = [
-  [/^\/health$/, (db) => ({ chainId: CHAIN_ID, checkpoint: getMeta(db, "checkpoint") ?? null })],
+  [/^\/health$/, (db) => ({ chainId: CHAIN_ID, checkpoint: getMeta(db, "checkpoint") ?? null, tokenLocker: getMeta(db, "tokenLocker") ?? null })],
   [
     /^\/launches$/,
     (db, q) => {
@@ -70,6 +70,28 @@ const routes: [RegExp, Handler][] = [
         return { ...l, released: amounts.reduce((a, b) => a + b, 0n).toString(), release_count: amounts.length };
       });
     },
+  ],
+  [
+    /^\/token-locks$/,
+    (db, q) => {
+      const filters: string[] = [];
+      const args: string[] = [];
+      if (q.get("beneficiary")) (filters.push("beneficiary = ?"), args.push(address(q.get("beneficiary"), "beneficiary")));
+      if (q.get("token")) (filters.push("token = ?"), args.push(address(q.get("token"), "token")));
+      if (q.get("creator")) (filters.push("creator = ?"), args.push(address(q.get("creator"), "creator")));
+      const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+      const locks = db.prepare(`SELECT * FROM locker_locks ${where} ORDER BY id DESC LIMIT ? OFFSET ?`).all(...args, limitOf(q), offsetOf(q));
+      const claims = db.prepare("SELECT amount FROM locker_events WHERE lock = ? AND kind = 'claim'");
+      return locks.map((l) => {
+        const amounts = (claims.all(l.lock as string) as { amount: string }[]).map((r) => BigInt(r.amount));
+        return { ...l, claimed: amounts.reduce((a, b) => a + b, 0n).toString(), claim_count: amounts.length };
+      });
+    },
+  ],
+  [
+    /^\/token-locks\/(0x[0-9a-fA-F]{40})\/events$/,
+    (db, q, [lock]) =>
+      db.prepare("SELECT * FROM locker_events WHERE lock = ? ORDER BY block DESC, log_index DESC LIMIT ? OFFSET ?").all(address(lock, "lock"), limitOf(q), offsetOf(q)),
   ],
   [
     /^\/releases$/,

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { BlockNotFoundError, getAddress, type Address, type Hex, type PublicClient } from "viem";
 import { EVENT_TABLES, getMeta, inTransaction, setMeta } from "./db.ts";
-import { ADDRESSES, START_BLOCK, coreEvents, swapEvent } from "./events.ts";
+import { ADDRESSES, START_BLOCK, coreEvents, lockEvents, lockerEvents, swapEvent } from "./events.ts";
 
 /** A decoded log, as viem returns it. */
 export type DecodedLog = {
@@ -21,6 +21,9 @@ export type Source = {
   blockHash(n: bigint): Promise<Hex | undefined>;
   coreLogs(from: bigint, to: bigint): Promise<DecodedLog[]>;
   swapLogs(from: bigint, to: bigint, poolIds: Hex[]): Promise<DecodedLog[]>;
+  /** The locker's LockCreated, then Claimed/Forwarded from the known locks and those created in this range. Only
+   *  called when a token locker is configured. */
+  lockerLogs?(from: bigint, to: bigint, locker: Address, knownLocks: Address[]): Promise<DecodedLog[]>;
 };
 
 /** getLogs, halving the range whenever the node refuses it (result caps, range limits). */
@@ -60,6 +63,22 @@ export function viemSource(client: PublicClient): Source {
             from,
             to,
           ) as Promise<DecodedLog[]>),
+    lockerLogs: async (from, to, locker, known) => {
+      const created = (await logsIn(
+        (fromBlock, toBlock) => client.getLogs({ address: locker, event: lockerEvents[0], fromBlock, toBlock, strict: true }),
+        from,
+        to,
+      )) as DecodedLog[];
+      // shortcut: one address list for every lock ever made; split it into chunks if the node caps the filter size.
+      const locks = [...known, ...created.map((l) => l.args.lock as Address)];
+      if (locks.length === 0) return created;
+      const moved = (await logsIn(
+        (fromBlock, toBlock) => client.getLogs({ address: locks, events: lockEvents, fromBlock, toBlock, strict: true }),
+        from,
+        to,
+      )) as DecodedLog[];
+      return [...created, ...moved];
+    },
   };
 }
 
@@ -72,6 +91,8 @@ export type SyncOptions = {
   startBlock?: bigint;
   /** Block hashes kept for reorg detection (default 2,000). */
   keepHashes?: number;
+  /** The standalone TokenLocker and its deployment block (pending deployment: unset until it is live). */
+  tokenLocker?: { address: Address; startBlock: bigint };
   log?: (msg: string) => void;
 };
 
@@ -87,12 +108,21 @@ const addr = (a: unknown) => getAddress(a as string);
 export class Indexer {
   readonly db: DatabaseSync;
   readonly source: Source;
-  readonly opts: Required<Omit<SyncOptions, "log">> & Pick<SyncOptions, "log">;
+  readonly opts: Required<Omit<SyncOptions, "log" | "tokenLocker">> & Pick<SyncOptions, "log" | "tokenLocker">;
 
   constructor(db: DatabaseSync, source: Source, opts: SyncOptions = {}) {
     this.db = db;
     this.source = source;
     this.opts = { confirmations: 2n, batchSize: 50_000n, startBlock: START_BLOCK, keepHashes: 2_000, ...opts };
+    const locker = opts.tokenLocker;
+    if (locker) {
+      // Added to a database already past the locker's deployment, its earlier locks would be missing: refuse.
+      const known = getMeta(db, "tokenLocker");
+      const cp = this.checkpoint();
+      if (known !== locker.address && cp !== undefined && cp >= locker.startBlock)
+        throw new Error(`the database is indexed past the locker's deployment block ${locker.startBlock}: start from an empty database`);
+      setMeta(db, "tokenLocker", locker.address);
+    }
   }
 
   /** Last block fully indexed, or undefined before the first batch. */
@@ -155,9 +185,14 @@ export class Indexer {
     const known = (this.db.prepare("SELECT pool_id FROM launches").all() as { pool_id: Hex }[]).map((r) => r.pool_id);
     const fresh = core.filter((l) => l.eventName === "Launched").map((l) => l.args.poolId as Hex);
     const swaps = await this.source.swapLogs(from, to, [...known, ...fresh]);
+    const locker = this.opts.tokenLocker;
+    const lockerLogs =
+      locker && to >= locker.startBlock && this.source.lockerLogs
+        ? await this.source.lockerLogs(from, to, locker.address, (this.db.prepare("SELECT lock FROM locker_locks").all() as { lock: Address }[]).map((r) => r.lock))
+        : [];
     const toHash = await this.source.blockHash(to);
     if (!toHash) throw new Error(`block ${to} not found`);
-    const logs = [...core, ...swaps].sort((a, b) => (a.blockNumber === b.blockNumber ? a.logIndex - b.logIndex : a.blockNumber < b.blockNumber ? -1 : 1));
+    const logs = [...core, ...swaps, ...lockerLogs].sort((a, b) => (a.blockNumber === b.blockNumber ? a.logIndex - b.logIndex : a.blockNumber < b.blockNumber ? -1 : 1));
 
     inTransaction(this.db, () => {
       for (const l of logs) this.store(l);
@@ -168,7 +203,7 @@ export class Indexer {
       this.db.prepare("DELETE FROM blocks WHERE number < (SELECT MIN(number) FROM (SELECT number FROM blocks ORDER BY number DESC LIMIT ?))").run(this.opts.keepHashes);
       setMeta(this.db, "checkpoint", to.toString());
     });
-    this.opts.log?.(`indexed ${from}–${to}: ${core.length} MOPSY events, ${swaps.length} pool swaps`);
+    this.opts.log?.(`indexed ${from}–${to}: ${core.length} MOPSY events, ${swaps.length} pool swaps, ${lockerLogs.length} locker events`);
   }
 
   private store(l: DecodedLog) {
@@ -234,6 +269,23 @@ export class Indexer {
         );
       case "Released":
         return run("INSERT OR REPLACE INTO releases VALUES (?, ?, ?, ?, ?, ?)", block, l.logIndex, Number(a.id), addr(a.beneficiary), s(a.amount), tx);
+      case "LockCreated":
+        if (getAddress(l.address) !== this.opts.tokenLocker?.address) return;
+        return run(
+          "INSERT OR REPLACE INTO locker_locks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          Number(a.id), addr(a.lock), addr(a.token), addr(a.beneficiary), addr(a.creator), s(a.amount), Number(a.start), Number(a.cliff), Number(a.end), block, tx,
+        );
+      case "Claimed":
+      case "Forwarded": {
+        // Only from locks this locker created: another contract emitting the same event is ignored.
+        const lock = this.db.prepare("SELECT token FROM locker_locks WHERE lock = ?").get(addr(l.address)) as { token: string } | undefined;
+        if (!lock) return;
+        const claimed = l.eventName === "Claimed";
+        return run(
+          "INSERT OR REPLACE INTO locker_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          block, l.logIndex, addr(l.address), claimed ? "claim" : "forward", claimed ? lock.token : addr(a.asset), addr(a.beneficiary), s(a.amount), tx,
+        );
+      }
     }
   }
 }

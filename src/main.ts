@@ -2,8 +2,9 @@
 //   node src/main.ts            sync, then keep following the chain and serve the API
 //   node src/main.ts sync       sync once to the safe head and exit
 // Environment: ELYSIUM_RPC_URL (default: the public RPC), MOPSY_DB (default ./mopsy.db), PORT (default 8787),
-// HOST (default 127.0.0.1), CONFIRMATIONS (default 2), POLL_MS (default 4000).
-import { createPublicClient, http } from "viem";
+// HOST (default 127.0.0.1), CONFIRMATIONS (default 2), POLL_MS (default 4000). TOKEN_LOCKER and TOKEN_LOCKER_BLOCK:
+// the standalone TokenLocker and its deployment block (pending deployment; leave unset until it is live).
+import { createPublicClient, getAddress, http, isAddress } from "viem";
 import { serve } from "./api.ts";
 import { openDb } from "./db.ts";
 import { Indexer, viemSource } from "./indexer.ts";
@@ -15,7 +16,9 @@ if (chainId !== 99901) throw new Error(`expected Elysium (99901), the RPC is on 
 
 const db = openDb(env.MOPSY_DB ?? "mopsy.db");
 const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
-const indexer = new Indexer(db, viemSource(client), { confirmations: BigInt(env.CONFIRMATIONS ?? 2), log });
+if (env.TOKEN_LOCKER && (!isAddress(env.TOKEN_LOCKER) || !env.TOKEN_LOCKER_BLOCK)) throw new Error("TOKEN_LOCKER needs an address and TOKEN_LOCKER_BLOCK");
+const tokenLocker = env.TOKEN_LOCKER ? { address: getAddress(env.TOKEN_LOCKER), startBlock: BigInt(env.TOKEN_LOCKER_BLOCK!) } : undefined;
+const indexer = new Indexer(db, viemSource(client), { confirmations: BigInt(env.CONFIRMATIONS ?? 2), log, tokenLocker });
 
 if (process.argv[2] === "sync") {
   log(`synced to block ${await indexer.sync()}`);

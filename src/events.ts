@@ -25,6 +25,16 @@ export const coreEvents = parseAbi([
   "event Released(uint256 indexed id, address indexed beneficiary, uint256 amount)",
 ]);
 
+/** The standalone TokenLocker: PENDING DEPLOYMENT, no mainnet address yet. Indexed only when one is configured
+ *  (TOKEN_LOCKER). LockCreated comes from the locker; Claimed and Forwarded from each lock's own contract. */
+export const lockerEvents = parseAbi([
+  "event LockCreated(uint256 indexed id, address indexed token, address indexed beneficiary, address lock, address creator, uint256 amount, uint40 start, uint40 cliff, uint40 end)",
+]);
+export const lockEvents = parseAbi([
+  "event Claimed(address indexed beneficiary, uint256 amount)",
+  "event Forwarded(address indexed asset, address indexed beneficiary, uint256 amount)",
+]);
+
 export const swapEvent = parseAbi([
   "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)",
 ]);

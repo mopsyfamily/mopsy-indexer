@@ -37,6 +37,7 @@ class FakeChain implements Source {
   blockHash = async (n: bigint) => (this.calls++, this.hashOf(n));
   coreLogs = async (from: bigint, to: bigint) => this.collect(from, to, false);
   swapLogs = async (from: bigint, to: bigint, pools: Hex[]) => this.collect(from, to, true, pools);
+  lockerLogs?: Source["lockerLogs"];
 }
 
 const launched = {
@@ -123,7 +124,7 @@ test("HTTP routes: launches, a launch by token, trades, locks, validation", asyn
   await indexer.sync();
 
   const get = (url: string) => handle(db, "GET", url);
-  assert.deepEqual(get("/health").body, { chainId: 99901, checkpoint: "110" });
+  assert.deepEqual(get("/health").body, { chainId: 99901, checkpoint: "110", tokenLocker: null });
   const list = get("/launches?mode=direct").body as { token: string; trade_count: number }[];
   assert.equal(list.length, 1);
   assert.equal(list[0].trade_count, 1);
@@ -144,4 +145,45 @@ test("HTTP routes: launches, a launch by token, trades, locks, validation", asyn
   assert.equal(get("/nowhere").status, 404);
   assert.equal(handle(db, "POST", "/launches").status, 405);
   assert.equal((get("/trades?limit=1000").body as unknown[]).length, 1, "limit is capped, not an error");
+});
+
+test("token locker (pending deployment): locks, claims and forwards from its own locks only, by beneficiary and token", async () => {
+  const LOCKER = "0x4444444444444444444444444444444444444444";
+  const LOCK = "0x5555555555555555555555555555555555555555";
+  const OTHER = "0x6666666666666666666666666666666666666666";
+  const at = (n: bigint, logIndex: number, address: string, eventName: string, args: Record<string, unknown>): DecodedLog => ({
+    eventName, args, address: address as Hex, blockNumber: n, blockHash: chain.hashOf(n), logIndex, transactionHash: keccak256(toHex(`l${n}${logIndex}`)),
+  });
+  const { chain, db } = setup();
+  const seen: string[][] = [];
+  chain.lockerLogs = async (from, to, locker, known) => {
+    assert.equal(locker, LOCKER);
+    seen.push(known);
+    const all = [
+      at(102n, 0, LOCKER, "LockCreated", { id: 0n, token: TOKEN, beneficiary: CREATOR, lock: LOCK, creator: CREATOR, amount: 100n, start: 1n, cliff: 5n, end: 10n }),
+      at(102n, 1, LOCK, "Claimed", { beneficiary: CREATOR, amount: 30n }), // same batch as its creation
+      at(112n, 0, LOCK, "Forwarded", { asset: WHYPE, beneficiary: CREATOR, amount: 7n }),
+      at(113n, 0, LOCK, "Claimed", { beneficiary: CREATOR, amount: 20n }),
+      at(113n, 1, OTHER, "Claimed", { beneficiary: CREATOR, amount: 999n }), // not a lock of this locker
+      at(114n, 0, OTHER, "LockCreated", { id: 9n, token: TOKEN, beneficiary: CREATOR, lock: OTHER, creator: CREATOR, amount: 1n, start: 1n, cliff: 1n, end: 2n }),
+    ];
+    return all.filter((l) => l.blockNumber >= from && l.blockNumber <= to);
+  };
+  chain.tip = 120n;
+  const indexer = new Indexer(db, chain, { startBlock: 100n, batchSize: 10n, confirmations: 0n, tokenLocker: { address: LOCKER, startBlock: 101n } });
+  await indexer.sync();
+  assert.deepEqual(seen.map((k) => k.length), [0, 1, 1], "later batches ask for the stored lock");
+
+  const get = (url: string) => handle(db, "GET", url).body;
+  const locks = get(`/token-locks?beneficiary=${CREATOR}&token=${TOKEN}`) as { id: number; lock: string; claimed: string; claim_count: number }[];
+  assert.deepEqual(locks.map((l) => [l.id, l.lock, l.claimed, l.claim_count]), [[0, LOCK, "50", 2]]);
+  const events = get(`/token-locks/${LOCK}/events`) as { kind: string; asset: string; amount: string }[];
+  assert.deepEqual(events.map((e) => [e.kind, e.asset, e.amount]), [["claim", TOKEN, "20"], ["forward", WHYPE, "7"], ["claim", TOKEN, "30"]]);
+  assert.equal((get("/health") as { tokenLocker: string }).tokenLocker, LOCKER);
+  assert.equal(handle(db, "GET", "/token-locks?token=nope").status, 400);
+
+  // Configuring a locker on a database already past its deployment would miss locks: refused.
+  const late = openDb(":memory:");
+  await new Indexer(late, chain, { startBlock: 100n, batchSize: 10n, confirmations: 0n }).sync();
+  assert.throws(() => new Indexer(late, chain, { startBlock: 100n, tokenLocker: { address: LOCKER, startBlock: 101n } }), /past the locker/);
 });

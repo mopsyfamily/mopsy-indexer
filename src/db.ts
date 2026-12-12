@@ -41,10 +41,21 @@ CREATE TABLE IF NOT EXISTS releases (
   block INTEGER NOT NULL, log_index INTEGER NOT NULL, schedule_id INTEGER NOT NULL, beneficiary TEXT NOT NULL,
   amount TEXT NOT NULL, tx TEXT NOT NULL, PRIMARY KEY (block, log_index)
 );
+CREATE TABLE IF NOT EXISTS locker_locks (
+  id INTEGER PRIMARY KEY, lock TEXT NOT NULL UNIQUE, token TEXT NOT NULL, beneficiary TEXT NOT NULL, creator TEXT NOT NULL,
+  amount TEXT NOT NULL, start INTEGER NOT NULL, cliff INTEGER NOT NULL, end_time INTEGER NOT NULL, block INTEGER NOT NULL, tx TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS locker_locks_beneficiary ON locker_locks (beneficiary);
+CREATE INDEX IF NOT EXISTS locker_locks_token ON locker_locks (token);
+CREATE TABLE IF NOT EXISTS locker_events (
+  block INTEGER NOT NULL, log_index INTEGER NOT NULL, lock TEXT NOT NULL, kind TEXT NOT NULL, asset TEXT NOT NULL,
+  beneficiary TEXT NOT NULL, amount TEXT NOT NULL, tx TEXT NOT NULL, PRIMARY KEY (block, log_index)
+);
+CREATE INDEX IF NOT EXISTS locker_events_lock ON locker_events (lock);
 `;
 
 /** Tables whose rows are dropped when their block is reorganised away. */
-export const EVENT_TABLES = ["launches", "curves", "initial_buys", "trades", "graduations", "graduation_pending", "locks", "releases", "blocks"] as const;
+export const EVENT_TABLES = ["launches", "curves", "initial_buys", "trades", "graduations", "graduation_pending", "locks", "releases", "locker_locks", "locker_events", "blocks"] as const;
 
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
