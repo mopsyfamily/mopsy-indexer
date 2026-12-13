@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { keccak256, toHex, type Hex } from "viem";
 import { handle } from "../src/api.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { openDb } from "../src/db.ts";
 import { Indexer, type DecodedLog, type Source } from "../src/indexer.ts";
 
@@ -22,8 +26,8 @@ class FakeChain implements Source {
   hashOf(n: bigint): Hex {
     return keccak256(toHex(`${n}:${this.fork.get(n) ?? "a"}`));
   }
-  at(n: bigint, ...logs: Omit<DecodedLog, "blockNumber" | "blockHash" | "transactionHash" | "logIndex" | "address">[]) {
-    this.logs.set(n, logs.map((l, i) => ({ ...l, logIndex: i, address: "0x0000000000000000000000000000000000000001" })));
+  at(n: bigint, ...logs: (Omit<DecodedLog, "blockNumber" | "blockHash" | "transactionHash" | "logIndex" | "address"> & { address?: Hex })[]) {
+    this.logs.set(n, logs.map((l, i) => ({ address: "0x0000000000000000000000000000000000000001", ...l, logIndex: i })));
   }
   private collect(from: bigint, to: bigint, swaps: boolean, pools: Hex[] = []): DecodedLog[] {
     const out: DecodedLog[] = [];
@@ -124,7 +128,7 @@ test("HTTP routes: launches, a launch by token, trades, locks, validation", asyn
   await indexer.sync();
 
   const get = (url: string) => handle(db, "GET", url);
-  assert.deepEqual(get("/health").body, { chainId: 99901, checkpoint: "110", tokenLocker: null });
+  assert.deepEqual(get("/health").body, { chainId: 99901, checkpoint: "110", tokenLocker: null, v3Factory: null });
   const list = get("/launches?mode=direct").body as { token: string; trade_count: number }[];
   assert.equal(list.length, 1);
   assert.equal(list[0].trade_count, 1);
@@ -186,4 +190,69 @@ test("token locker: locks, claims and forwards from its own locks only, by benef
   const late = openDb(":memory:");
   await new Indexer(late, chain, { startBlock: 100n, batchSize: 10n, confirmations: 0n }).sync();
   assert.throws(() => new Indexer(late, chain, { startBlock: 100n, tokenLocker: { address: LOCKER, startBlock: 101n } }), /past the locker/);
+});
+
+test("V3: a second factory, curve and vault; ids that restart at 0 do not collide with V2's", async () => {
+  const V3 = { factory: "0x7777777777777777777777777777777777777777", bondingCurve: "0x8888888888888888888888888888888888888888", vestingVault: "0x9999999999999999999999999999999999999999", startBlock: 100n } as const;
+  const TOKEN3 = "0x1212121212121212121212121212121212121212";
+  const MOPSY = "0xaFe6A9a6a55Bc0E8712d77414892422cB16DAC0F";
+  const { chain, db } = setup();
+  const indexer = new Indexer(db, chain, { startBlock: 100n, batchSize: 10n, confirmations: 0n, v3: V3 });
+  const buy = (quoteIn: bigint) => ({ eventName: "InitialBuy", args: { launchId: 0n, creator: CREATOR, quoteIn, tokensOut: 1n, locked: 1n, scheduleId: 3n, lockUntil: 1n } });
+  chain.at(103n, launched, buy(1n), scheduled);
+  chain.at(104n,
+    { address: V3.factory, eventName: "Launched", args: { ...launched.args, token: TOKEN3, quote: MOPSY, poolId: keccak256(toHex("pool3")) } },
+    { address: V3.factory, ...buy(2n) },
+    { address: V3.vestingVault, ...scheduled },
+  );
+  chain.at(105n, { address: V3.vestingVault, eventName: "Released", args: { id: 3n, beneficiary: CREATOR, amount: 9n } });
+  chain.at(106n, { address: V3.factory, eventName: "BondingGraduated", args: { id: 0n, positionId: 8n, liquidity: 1n, tokens: 1n, quote: 1n } });
+  chain.tip = 110n;
+  await indexer.sync();
+
+  const get = (url: string) => handle(db, "GET", url).body;
+  const list = get("/launches") as { token: string; id: number; version: number; quote: string }[];
+  assert.deepEqual(list.map((l) => [l.token, l.id, l.version, l.quote]), [[TOKEN3, 0, 3, MOPSY], [TOKEN, 0, 2, WHYPE]]);
+  assert.equal((get(`/launches/${TOKEN3}`) as { initialBuy: { quote_in: string } }).initialBuy.quote_in, "2");
+  assert.equal((get(`/launches/${TOKEN}`) as { initialBuy: { quote_in: string } }).initialBuy.quote_in, "1");
+  assert.equal((get(`/launches/${TOKEN3}`) as { graduation: { position_id: string } }).graduation.position_id, "8", "graduated by V3 id 0, not V2's");
+  assert.equal((get(`/launches/${TOKEN}`) as { graduation: unknown }).graduation, null);
+  const locks = get("/locks") as { version: number; release_count: number }[];
+  assert.deepEqual(locks.map((l) => [l.version, l.release_count]), [[3, 1], [2, 0]]);
+  assert.equal((get("/health") as { v3Factory: string }).v3Factory, V3.factory);
+
+  // Like the locker, configuring V3 on a database already past its deployment is refused.
+  const late = openDb(":memory:");
+  await new Indexer(late, chain, { startBlock: 100n, batchSize: 10n, confirmations: 0n }).sync();
+  assert.throws(() => new Indexer(late, chain, { startBlock: 100n, v3: V3 }), /past the V3 factory/);
+});
+
+test("a database from before V3 is upgraded in place: every row kept, as V2", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "mopsy-")), "old.db");
+  const old = new DatabaseSync(path);
+  old.exec(`
+    CREATE TABLE launches (id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, creator TEXT NOT NULL, quote TEXT NOT NULL,
+      pool_id TEXT NOT NULL UNIQUE, mode TEXT NOT NULL, total_supply TEXT NOT NULL, liquidity_tokens TEXT NOT NULL,
+      start_tick INTEGER NOT NULL, position_id TEXT NOT NULL, block INTEGER NOT NULL, tx TEXT NOT NULL);
+    CREATE TABLE initial_buys (launch_id INTEGER PRIMARY KEY, creator TEXT NOT NULL, quote_in TEXT NOT NULL, tokens_out TEXT NOT NULL,
+      locked TEXT NOT NULL, schedule_id TEXT NOT NULL, lock_until INTEGER NOT NULL, block INTEGER NOT NULL, tx TEXT NOT NULL);
+    CREATE TABLE locks (schedule_id INTEGER PRIMARY KEY, token TEXT NOT NULL, beneficiary TEXT NOT NULL, total TEXT NOT NULL,
+      cliff INTEGER NOT NULL, end_time INTEGER NOT NULL, block INTEGER NOT NULL, tx TEXT NOT NULL);
+    CREATE INDEX locks_beneficiary ON locks (beneficiary);
+    CREATE TABLE releases (block INTEGER NOT NULL, log_index INTEGER NOT NULL, schedule_id INTEGER NOT NULL, beneficiary TEXT NOT NULL,
+      amount TEXT NOT NULL, tx TEXT NOT NULL, PRIMARY KEY (block, log_index));
+    INSERT INTO launches VALUES (0, '${TOKEN}', '${CREATOR}', '${WHYPE}', '${POOL}', 'direct', '1', '1', 0, '7', 103, '0x');
+    INSERT INTO initial_buys VALUES (0, '${CREATOR}', '5', '1', '1', '3', 1, 103, '0x');
+    INSERT INTO locks VALUES (3, '${TOKEN}', '${CREATOR}', '1', 1, 1, 103, '0x');
+    INSERT INTO releases VALUES (105, 0, 3, '${CREATOR}', '1', '0x');`);
+  old.close();
+
+  const db = openDb(path);
+  const get = (url: string) => handle(db, "GET", url).body;
+  const launch = get(`/launches/${TOKEN}`) as { id: number; version: number; quote: string; initialBuy: { quote_in: string; version: number } };
+  assert.deepEqual([launch.id, launch.version, launch.quote, launch.initialBuy.quote_in, launch.initialBuy.version], [0, 2, WHYPE, "5", 2]);
+  assert.deepEqual((get(`/locks?beneficiary=${CREATOR}`) as { version: number; release_count: number }[]).map((l) => [l.version, l.release_count]), [[2, 1]]);
+  db.prepare("INSERT INTO locks (schedule_id, token, beneficiary, total, cliff, end_time, block, tx, version) VALUES (3, ?, ?, '1', 1, 1, 104, '0x', 3)").run(TOKEN, CREATOR);
+  db.close();
+  openDb(path).close(); // and opens again as it is
 });

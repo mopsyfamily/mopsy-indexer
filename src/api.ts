@@ -25,7 +25,7 @@ FROM launches l LEFT JOIN curves c ON c.token = l.token LEFT JOIN graduations g 
 
 /** Routes: GET only, JSON out. Amounts are decimal strings in wei. */
 const routes: [RegExp, Handler][] = [
-  [/^\/health$/, (db) => ({ chainId: CHAIN_ID, checkpoint: getMeta(db, "checkpoint") ?? null, tokenLocker: getMeta(db, "tokenLocker") ?? null })],
+  [/^\/health$/, (db) => ({ chainId: CHAIN_ID, checkpoint: getMeta(db, "checkpoint") ?? null, tokenLocker: getMeta(db, "tokenLocker") ?? null, v3Factory: getMeta(db, "v3Factory") ?? null })],
   [
     /^\/launches$/,
     (db, q) => {
@@ -33,7 +33,7 @@ const routes: [RegExp, Handler][] = [
       if (mode && mode !== "direct" && mode !== "bonding") throw new BadRequest("mode must be direct or bonding");
       const where = mode ? "WHERE l.mode = ?" : "";
       const args = mode ? [mode] : [];
-      return db.prepare(`${LAUNCH} ${where} ORDER BY l.id DESC LIMIT ? OFFSET ?`).all(...args, limitOf(q), offsetOf(q));
+      return db.prepare(`${LAUNCH} ${where} ORDER BY l.block DESC, l.id DESC LIMIT ? OFFSET ?`).all(...args, limitOf(q), offsetOf(q));
     },
   ],
   [
@@ -42,7 +42,8 @@ const routes: [RegExp, Handler][] = [
       const t = address(token, "token");
       const launch = db.prepare(`${LAUNCH} WHERE l.token = ?`).get(t);
       if (!launch) return undefined;
-      const initialBuy = db.prepare("SELECT * FROM initial_buys WHERE launch_id = ?").get((launch as { id: number }).id) ?? null;
+      const { id, version } = launch as { id: number; version: number };
+      const initialBuy = db.prepare("SELECT * FROM initial_buys WHERE launch_id = ? AND version = ?").get(id, version) ?? null;
       const graduation = db.prepare("SELECT * FROM graduations WHERE token = ?").get(t) ?? null;
       const pending = db.prepare("SELECT * FROM graduation_pending WHERE token = ? ORDER BY block").all(t);
       return { ...launch, initialBuy, graduation, graduationPending: pending };
@@ -63,10 +64,10 @@ const routes: [RegExp, Handler][] = [
       if (q.get("beneficiary")) (filters.push("l.beneficiary = ?"), args.push(address(q.get("beneficiary"), "beneficiary")));
       if (q.get("token")) (filters.push("l.token = ?"), args.push(address(q.get("token"), "token")));
       const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
-      const locks = db.prepare(`SELECT l.* FROM locks l ${where} ORDER BY l.schedule_id DESC LIMIT ? OFFSET ?`).all(...args, limitOf(q), offsetOf(q));
-      const releases = db.prepare("SELECT amount FROM releases WHERE schedule_id = ?");
+      const locks = db.prepare(`SELECT l.* FROM locks l ${where} ORDER BY l.block DESC, l.schedule_id DESC LIMIT ? OFFSET ?`).all(...args, limitOf(q), offsetOf(q));
+      const releases = db.prepare("SELECT amount FROM releases WHERE schedule_id = ? AND version = ?");
       return locks.map((l) => {
-        const amounts = (releases.all(l.schedule_id as number) as { amount: string }[]).map((r) => BigInt(r.amount));
+        const amounts = (releases.all(l.schedule_id as number, l.version as number) as { amount: string }[]).map((r) => BigInt(r.amount));
         return { ...l, released: amounts.reduce((a, b) => a + b, 0n).toString(), release_count: amounts.length };
       });
     },

@@ -38,6 +38,11 @@ export const lockEvents = parseAbi([
   "event Forwarded(address indexed asset, address indexed beneficiary, uint256 amount)",
 ]);
 
+/** MOPSY V3 (launches quoted in MOPSY) is not deployed yet: there is no mainnet factory. Indexing it is opt-in
+ *  (V3_FACTORY); its curve and vault are read from the factory. They emit the same events as V2's (coreEvents), and
+ *  V3 pools live in the same PoolManager, so their swaps are matched by pool id like V2's. */
+export const factoryV3Getters = parseAbi(["function bonding() view returns (address)", "function vault() view returns (address)"]);
+
 export const swapEvent = parseAbi([
   "event Swap(bytes32 indexed id, address indexed sender, int128 amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee)",
 ]);
