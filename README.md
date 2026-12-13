@@ -46,12 +46,13 @@ deployment block takes about a minute on the public RPC.
 | `CONFIRMATIONS` | `2` | Blocks behind the head to index up to |
 | `POLL_MS` | `4000` | How often to look for new blocks |
 | `TOKEN_LOCKER`, `TOKEN_LOCKER_BLOCK` | unset | The standalone TokenLocker and its deployment block. Mainnet: `0x4189914ddb43e4C8377742aBF400ff7F2818C321` and `23535503` |
+| `V3_FACTORY`, `V3_BLOCK` | unset | The MOPSY V3 factory and its deployment block. **Not deployed yet:** leave unset |
 
 ## What it indexes
 
 | Table | From | |
 |---|---|---|
-| `launches` | Factory `Launched` | Token, creator, pool id, mode (`direct` or `bonding`), supply, opening tick |
+| `launches` | Factory `Launched` | Token, creator, quote, pool id, mode (`direct` or `bonding`), supply, opening tick, version (2 or 3) |
 | `curves` | BondingCurve `Opened` | Start market cap and curve parameters of bonding launches |
 | `initial_buys` | Factory `InitialBuy` | The creator's buy at launch, and the lock it went into |
 | `trades` | BondingCurve `Trade`, PoolManager `Swap` | Every buy and sell, on the curve (`venue = curve`) or in a MOPSY pool (`venue = pool`) |
@@ -64,7 +65,7 @@ deployment block takes about a minute on the public RPC.
 
 Pool swaps are matched to launches by pool id, so swaps in other Uniswap v4 pools are never stored. Amounts are
 decimal strings in wei, because they exceed what a float holds exactly. `price` is a float in WHYPE per token, for
-display and sorting only.
+display and sorting only (MOPSY per token for V3 launches).
 
 For pool trades, `account` is the address that called the PoolManager, usually Universal Router. For the signer,
 look up the transaction by `tx`. Curve trades record the trader.
@@ -75,7 +76,7 @@ look up the transaction by `tx`. Curve trades record the trader.
 
 | Route | Returns |
 |---|---|
-| `/health` | Chain id and the last indexed block |
+| `/health` | Chain id, the last indexed block, and the token locker and V3 factory indexed (or `null`) |
 | `/launches?mode=direct\|bonding` | Launches, newest first, with curve parameters, trade count and graduation |
 | `/launches/{token}` | One launch, with its creator buy, graduation and any failed graduation attempts |
 | `/launches/{token}/trades` | Its trades, newest first |
@@ -99,6 +100,16 @@ The standalone TokenLocker lets anyone lock or vest any ERC-20, before or after 
 `TOKEN_LOCKER_BLOCK` are set. Set them on an empty database, or one not yet indexed past the deployment block; otherwise the indexer
 refuses to start, since earlier locks would be missing. Each lock is its own contract (an EIP-1167 clone), found
 from the locker's `LockCreated`; claims and forwards are read from those lock contracts only.
+
+### MOPSY V3 (not deployed yet)
+
+V3 launches are quoted in MOPSY (`0xaFe6A9a6a55Bc0E8712d77414892422cB16DAC0F`) instead of WHYPE. V3 is **not
+deployed yet**: there is no mainnet factory, and until `V3_FACTORY` and `V3_BLOCK` are set the indexer reads V2 only
+and says so at start. Once set, it reads the bonding curve and vesting vault from the factory and indexes the same
+events from them. Every launch, creator buy, lock and release has a `version` (2 or 3), and launches keep their
+`quote`, so V2 and V3 rows are told apart; V3 launch and schedule ids start over from 0, so they are keyed by version
+and id. The same start rule as the token locker applies. A database from before V3 is upgraded in place on start,
+every existing row as version 2.
 
 The indexer serves what happened on chain. Whether a lock can be released now, current curve reserves and live
 quotes are contract reads: use [mopsy-sdk](https://github.com/mopsyfamily/mopsy-sdk) for those.

@@ -19,7 +19,8 @@ export type Source = {
   head(): Promise<bigint>;
   /** The block's hash, or undefined if the node has no such block (for example, after a reorg to a shorter chain). */
   blockHash(n: bigint): Promise<Hex | undefined>;
-  coreLogs(from: bigint, to: bigint): Promise<DecodedLog[]>;
+  /** MOPSY V2 events, and the same events from `extra` (the V3 contracts, when configured). */
+  coreLogs(from: bigint, to: bigint, extra?: Address[]): Promise<DecodedLog[]>;
   swapLogs(from: bigint, to: bigint, poolIds: Hex[]): Promise<DecodedLog[]>;
   /** The locker's LockCreated, then Claimed/Forwarded from the known locks and those created in this range. Only
    *  called when a token locker is configured. */
@@ -48,10 +49,10 @@ export function viemSource(client: PublicClient): Source {
         throw e;
       }
     },
-    coreLogs: (from, to) =>
+    coreLogs: (from, to, extra = []) =>
       logsIn(
         (fromBlock, toBlock) =>
-          client.getLogs({ address: [ADDRESSES.factory, ADDRESSES.bondingCurve, ADDRESSES.vestingVault], events: coreEvents, fromBlock, toBlock, strict: true }),
+          client.getLogs({ address: [ADDRESSES.factory, ADDRESSES.bondingCurve, ADDRESSES.vestingVault, ...extra], events: coreEvents, fromBlock, toBlock, strict: true }),
         from,
         to,
       ) as Promise<DecodedLog[]>,
@@ -93,6 +94,8 @@ export type SyncOptions = {
   keepHashes?: number;
   /** The standalone TokenLocker and its deployment block (mainnet: TOKEN_LOCKER_MAINNET). Unset: not indexed. */
   tokenLocker?: { address: Address; startBlock: bigint };
+  /** The MOPSY V3 factory, its bonding curve and vesting vault, and the factory's deployment block. Unset: V2 only. */
+  v3?: { factory: Address; bondingCurve: Address; vestingVault: Address; startBlock: bigint };
   log?: (msg: string) => void;
 };
 
@@ -108,7 +111,7 @@ const addr = (a: unknown) => getAddress(a as string);
 export class Indexer {
   readonly db: DatabaseSync;
   readonly source: Source;
-  readonly opts: Required<Omit<SyncOptions, "log" | "tokenLocker">> & Pick<SyncOptions, "log" | "tokenLocker">;
+  readonly opts: Required<Omit<SyncOptions, "log" | "tokenLocker" | "v3">> & Pick<SyncOptions, "log" | "tokenLocker" | "v3">;
 
   constructor(db: DatabaseSync, source: Source, opts: SyncOptions = {}) {
     this.db = db;
@@ -122,6 +125,14 @@ export class Indexer {
       if (known !== locker.address && cp !== undefined && cp >= locker.startBlock)
         throw new Error(`the database is indexed past the locker's deployment block ${locker.startBlock}: start from an empty database`);
       setMeta(db, "tokenLocker", locker.address);
+    }
+    const v3 = opts.v3;
+    if (v3) {
+      // Same rule as the locker: V3 launches before the checkpoint would be missing.
+      const cp = this.checkpoint();
+      if (getMeta(db, "v3Factory") !== v3.factory && cp !== undefined && cp >= v3.startBlock)
+        throw new Error(`the database is indexed past the V3 factory's deployment block ${v3.startBlock}: start from an empty database`);
+      setMeta(db, "v3Factory", v3.factory);
     }
   }
 
@@ -180,7 +191,8 @@ export class Indexer {
   }
 
   private async indexRange(from: bigint, to: bigint) {
-    const core = await this.source.coreLogs(from, to);
+    const v3 = this.opts.v3;
+    const core = await this.source.coreLogs(from, to, v3 && to >= v3.startBlock ? [v3.factory, v3.bondingCurve, v3.vestingVault] : []);
     // Pools of launches known so far, plus those launched in this range: their swaps may be in this range too.
     const known = (this.db.prepare("SELECT pool_id FROM launches").all() as { pool_id: Hex }[]).map((r) => r.pool_id);
     const fresh = core.filter((l) => l.eventName === "Launched").map((l) => l.args.poolId as Hex);
@@ -210,13 +222,15 @@ export class Indexer {
     const a = l.args;
     const block = Number(l.blockNumber);
     const tx = l.transactionHash;
+    const v3 = this.opts.v3;
+    const version = v3 && [v3.factory, v3.bondingCurve, v3.vestingVault].includes(getAddress(l.address)) ? 3 : 2;
     const run = (sql: string, ...v: (string | number | null)[]) => this.db.prepare(sql).run(...v);
     switch (l.eventName) {
       case "Launched":
         return run(
-          "INSERT OR REPLACE INTO launches VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT OR REPLACE INTO launches VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           Number(a.id), addr(a.token), addr(a.creator), addr(a.quote), a.poolId as string, a.pureFair ? "direct" : "bonding",
-          s(a.totalSupply), s(a.liquidityTokens), Number(a.startTick), s(a.positionId), block, tx,
+          s(a.totalSupply), s(a.liquidityTokens), Number(a.startTick), s(a.positionId), block, tx, version,
         );
       case "Opened": {
         const c = a.curve as { q0: bigint; t0: bigint; tGrad: bigint };
@@ -224,8 +238,8 @@ export class Indexer {
       }
       case "InitialBuy":
         return run(
-          "INSERT OR REPLACE INTO initial_buys VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          Number(a.launchId), addr(a.creator), s(a.quoteIn), s(a.tokensOut), s(a.locked), s(a.scheduleId), Number(a.lockUntil), block, tx,
+          "INSERT OR REPLACE INTO initial_buys VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          Number(a.launchId), addr(a.creator), s(a.quoteIn), s(a.tokensOut), s(a.locked), s(a.scheduleId), Number(a.lockUntil), block, tx, version,
         );
       case "Trade": {
         const price = Number(a.q as bigint) / Number(a.t as bigint);
@@ -253,7 +267,7 @@ export class Indexer {
           addr(a.token), Number(a.launchId), s(a.tokens), s(a.quote), block, tx,
         );
       case "BondingGraduated": {
-        const launch = this.db.prepare("SELECT token FROM launches WHERE id = ?").get(Number(a.id)) as { token: string } | undefined;
+        const launch = this.db.prepare("SELECT token FROM launches WHERE id = ? AND version = ?").get(Number(a.id), version) as { token: string } | undefined;
         if (!launch) return;
         return run(
           "INSERT INTO graduations (token, launch_id, tokens, quote, position_id, liquidity, block, tx) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(token) DO UPDATE SET position_id = excluded.position_id, liquidity = excluded.liquidity",
@@ -264,11 +278,11 @@ export class Indexer {
         return run("INSERT OR REPLACE INTO graduation_pending VALUES (?, ?, ?, ?, ?)", block, l.logIndex, addr(a.token), a.reason as string, tx);
       case "ScheduleCreated":
         return run(
-          "INSERT OR REPLACE INTO locks VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-          Number(a.id), addr(a.token), addr(a.beneficiary), s(a.total), Number(a.cliff), Number(a.end), block, tx,
+          "INSERT OR REPLACE INTO locks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          Number(a.id), addr(a.token), addr(a.beneficiary), s(a.total), Number(a.cliff), Number(a.end), block, tx, version,
         );
       case "Released":
-        return run("INSERT OR REPLACE INTO releases VALUES (?, ?, ?, ?, ?, ?)", block, l.logIndex, Number(a.id), addr(a.beneficiary), s(a.amount), tx);
+        return run("INSERT OR REPLACE INTO releases VALUES (?, ?, ?, ?, ?, ?, ?)", block, l.logIndex, Number(a.id), addr(a.beneficiary), s(a.amount), tx, version);
       case "LockCreated":
         if (getAddress(l.address) !== this.opts.tokenLocker?.address) return;
         return run(
